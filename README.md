@@ -78,15 +78,43 @@ docker compose --profile cluster up --scale spark-worker=3   # scale executors
 
 ## Architecture
 
-```
-React SPA ──REST──> Django (thin API) ──enqueue──> Redis ──> Celery worker (Spark DRIVER)
-   ^  poll status                                   broker        │ submits
-   └──────────────────────────────────────────────  +cache        ▼
-                                                              spark-master
-                                                            ┌──────┼──────┐
-                                                       spark-worker × N  (regexp_replace)
-                                                            └──────┼──────┘
-                                                                MinIO (S3) — uploads + parquet results
+```mermaid
+flowchart LR
+    UI["React SPA"]
+
+    subgraph web["Web tier · never blocks"]
+        API["Django REST API"]
+    end
+
+    subgraph async["Async tier"]
+        R[("Redis<br/>broker · cache · results")]
+        W["Celery worker<br/>Spark driver"]
+    end
+
+    LLM["LLM provider<br/>Gemini · Anthropic · OpenRouter"]
+
+    subgraph spark["Spark engine · local mode or standalone cluster"]
+        SM["spark-master"]
+        SW["spark-worker × N<br/>native regexp_replace"]
+    end
+
+    S3[("MinIO S3<br/>uploads + parquet results")]
+
+    UI -- "upload / POST job" --> API
+    UI -. "poll status + results" .-> API
+    API -- "enqueue · returns job_id (202)" --> R
+    R --> W
+    W -- "NL → regex (cached)" --> LLM
+    W -- "submit" --> SM
+    SM --> SW
+    SW -- "read CSV / write parquet" --> S3
+    W -- "progress %" --> R
+    API -. "read paged rows" .-> S3
+
+    classDef store fill:#1f2937,stroke:#38bdf8,color:#e5e7eb;
+    classDef svc fill:#111827,stroke:#a78bfa,color:#e5e7eb;
+    class R,S3 store;
+    class UI,API,W,LLM,SM,SW svc;
 ```
 
 ### Layered backend (separation of concerns)
