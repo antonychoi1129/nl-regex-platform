@@ -1,0 +1,31 @@
+# Web framework
+Django==5.0.6
+psycopg[binary]==3.1.19
+djangorestframework==3.15.1
+django-cors-headers==4.3.1
+gunicorn==22.0.0
+python-dotenv==1.0.1
+
+# Async task queue
+celery==5.4.0
+redis==5.0.4
+
+# Distributed processing
+pyspark==3.5.1
+
+# Storage / data
+boto3==1.34.110
+s3fs==2024.5.0
+pandas==2.2.2
+pyarrow==16.1.0
+openpyxl==3.1.2
+
+# LLM providers — Gemini (default, free tier) + Anthropic + OpenRouter.
+# openai>=1.55 handles httpx 0.28 (no more `proxies` kwarg), which google-genai
+# requires (>=0.28.1) — so httpx is left unpinned for the resolver.
+google-genai==2.10.0
+anthropic==0.40.0
+openai==1.57.4
+
+# Observability (optional)
+flower==2.0.1
