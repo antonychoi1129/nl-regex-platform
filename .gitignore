@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Django
+db.sqlite3
+/backend/staticfiles/
+/backend/media/
+
+# Node / React
+node_modules/
+frontend/dist/
+
+# Spark / data
+*.parquet
+spark-warehouse/
+derby.log
+metastore_db/
+/data/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Excluded from submission (planning/helper/design artifacts)
+ui_design/
+take-away/
+scripts/
+.claude/
+Web_Application_for_Regex_Pattern_Matching_and_Replacement.pdf
+
+# Large generated dataset (keep only the small sample)
+test-data/sample.csv
+
+# Test cache
+.pytest_cache/

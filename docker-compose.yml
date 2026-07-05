@@ -1,0 +1,195 @@
+# One-command bring-up of the full distributed stack.
+#
+#   docker compose up --build
+#   docker compose up --scale spark-worker=3   # scale executor capacity
+#
+# Services: web (Django), worker (Celery = Spark driver), redis (broker/backend
+# /cache), minio (shared S3 storage), spark-master + spark-worker (cluster),
+# frontend (React), flower (optional observability).
+
+x-backend-env: &backend-env
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-insecure-dev-key}
+  DJANGO_DEBUG: ${DJANGO_DEBUG:-1}
+  DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-*}
+  REDIS_URL: redis://redis:6379/0
+  CELERY_BROKER_URL: redis://redis:6379/1
+  CELERY_RESULT_BACKEND: redis://redis:6379/2
+  LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+  LLM_FALLBACK_CHAIN: ${LLM_FALLBACK_CHAIN:-gemini,anthropic,openrouter}
+  LLM_CACHE_TTL_SECONDS: ${LLM_CACHE_TTL_SECONDS:-604800}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.0-flash}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-haiku-4-5}
+  OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+  OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
+  OPENROUTER_MODEL: ${OPENROUTER_MODEL:-deepseek/deepseek-chat-v3-0324:free}
+  POSTGRES_DB: ${POSTGRES_DB:-nlregex}
+  POSTGRES_USER: ${POSTGRES_USER:-nlregex}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nlregex}
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  SPARK_MASTER_URL: ${SPARK_MASTER_URL:-local[*]}
+  SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-1g}
+  SPARK_EXECUTOR_CORES: ${SPARK_EXECUTOR_CORES:-1}
+  SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-1g}
+  S3_ENDPOINT_URL: http://minio:9000
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+  S3_BUCKET: ${S3_BUCKET:-datasets}
+  S3_REGION: ${S3_REGION:-us-east-1}
+
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-nlregex}
+      POSTGRES_USER: ${POSTGRES_USER:-nlregex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nlregex}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nlregex}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  spark-master:
+    image: apache/spark:3.5.1
+    # Cluster mode only. Default `docker compose up` runs Spark in-process
+    # (SPARK_MASTER_URL=local[*]); use `--profile cluster` for the multi-node
+    # cluster on a host with enough RAM (~8GB+).
+    profiles: ["cluster"]
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.master.Master
+      - --host
+      - spark-master
+      - --port
+      - "7077"
+      - --webui-port
+      - "8080"
+    ports:
+      - "7077:7077"
+      - "8080:8080"  # master web UI
+
+  spark-worker:
+    image: apache/spark:3.5.1
+    # Cluster mode only — see spark-master note.
+    profiles: ["cluster"]
+    # Worker web UI port is left unmapped so `--scale spark-worker=N` works
+    # without host port collisions.
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.worker.Worker
+      - spark://spark-master:7077
+      - --cores
+      - ${SPARK_WORKER_CORES:-2}
+      - --memory
+      - ${SPARK_WORKER_MEMORY:-2g}
+      - --webui-port
+      - "8081"
+    depends_on:
+      - spark-master
+
+  # One-shot: applies migrations against the shared Postgres, then exits. web
+  # and worker wait for it so neither races an unmigrated database.
+  migrate:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    command: ["bash", "docker/entrypoint.web.sh"]
+    environment: *backend-env
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    command: ["bash", "docker/entrypoint.worker.sh"]
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  flower:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    command: ["celery", "-A", "config", "flower", "--port=5555"]
+    environment: *backend-env
+    ports:
+      - "5555:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../docker/frontend.Dockerfile
+      args:
+        # Baked into the static bundle at build time. On a server, set
+        # VITE_API_BASE=http://<PUBLIC_IP>:8000/api before `docker compose build`.
+        VITE_API_BASE: ${VITE_API_BASE:-http://localhost:8000/api}
+    ports:
+      - "5173:80"
+    depends_on:
+      - web
+
+volumes:
+  minio-data:
+  postgres-data:
