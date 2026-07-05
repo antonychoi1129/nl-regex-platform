@@ -43,7 +43,7 @@ This platform removes both barriers:
 ## Demo
 
 - **Live app:** http://209.38.84.4:5173
-- **Demo video:** _TODO: embed (shows an async job running to completion)_
+- **Demo video:** https://youtu.be/NKypwWATqJE
 
 > The live instance runs Spark in **local mode** on a 4 GB VM. The architecture is identical to the full cluster —
 > only the executor topology differs.
